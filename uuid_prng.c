@@ -33,14 +33,26 @@
 /* system headers */
 #include <stdlib.h>
 #include <string.h>
+#if defined(HAVE_UNISTD_H) && HAVE_UNISTD_H
 #include <unistd.h>
+#endif
 #include <time.h>
+#if HAVE_SYS_TIME_H
 #include <sys/time.h>
+#endif
 #include <fcntl.h>
 #if defined(WIN32)
 #define WINVER 0x0500
 #include <windows.h>
 #include <wincrypt.h>
+#endif
+#if HAVE_PROCESS_H
+#include <process.h>
+// since this should be mutually exclusive with <unistd.h>, declare pid_t here
+typedef int pid_t;
+#endif
+#if HAVE_IO_H
+#include <io.h>
 #endif
 
 /* own headers (part 2/2) */
@@ -52,6 +64,9 @@ struct prng_st {
     int    dev; /* system PRNG device */
     md5_t *md5; /* local MD5 PRNG engine */
     long   cnt; /* time resolution compensation counter */
+#ifdef WIN32
+    HCRYPTPROV hProv;
+#endif
 };
 
 prng_rc_t prng_create(prng_t **prng)
@@ -80,6 +95,9 @@ prng_rc_t prng_create(prng_t **prng)
         (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
         (*prng)->dev = fd;
     }
+#else
+    if (!CryptAcquireContext(&(*prng)->hProv, NULL, NULL, PROV_RSA_FULL, 0))
+        (*prng)->hProv = 0;
 #endif
 
     /* initialize MD5 engine */
@@ -119,9 +137,6 @@ prng_rc_t prng_data(prng_t *prng, void *data_ptr, size_t data_len)
     size_t md5_len;
     int retries;
     int i;
-#if defined(WIN32)
-    HCRYPTPROV hProv;
-#endif
 
     /* sanity check argument(s) */
     if (prng == NULL || data_len == 0)
@@ -148,10 +163,10 @@ prng_rc_t prng_data(prng_t *prng, void *data_ptr, size_t data_len)
     }
 #if defined(WIN32)
     else {
-        if (CryptAcquireContext(&hProv, NULL, NULL, PROV_RSA_FULL, 0))
+        if (prng->hProv)
         {
-            CryptGenRandom(hProv, n, p);
-            CryptReleaseContext(hProv, 0);
+            if (CryptGenRandom(prng->hProv, n, p))
+                n = 0;
         }
     }
 #endif
@@ -189,6 +204,11 @@ prng_rc_t prng_destroy(prng_t *prng)
     /* close PRNG device */
     if (prng->dev != -1)
         (void)close(prng->dev);
+
+#ifdef WIN32
+    if (prng->hProv)
+        CryptReleaseContext(prng->hProv, 0);
+#endif
 
     /* destroy MD5 engine */
     (void)md5_destroy(prng->md5);
